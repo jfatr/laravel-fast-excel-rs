@@ -1,0 +1,384 @@
+//! Reading XLSX, XLS, ODS and CSV files.
+
+mod read;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use laravel::http::UploadedFile;
+use serde::de::DeserializeOwned;
+
+use crate::{FastExcel, ImportOptions, Row, Sheet, Value};
+use read::{Kind, Workbook};
+
+/// A file to import: a path, or a file uploaded with the request.
+///
+/// An uploaded file is stored under a name without an extension, so its type comes from the name
+/// it had on the user's computer, then from its content.
+#[derive(Clone)]
+pub struct Source {
+    path: PathBuf,
+    hint: Option<String>,
+    /// Keeps an uploaded file on disk until the import is done with it.
+    _upload: Option<UploadedFile>,
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Source")
+            .field("path", &self.path)
+            .field("hint", &self.hint)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Source {
+    fn kind(&self) -> laravel::Result<Kind> {
+        read::detect(&self.path, self.hint.as_deref())
+    }
+}
+
+impl From<&Path> for Source {
+    fn from(path: &Path) -> Self {
+        PathBuf::from(path).into()
+    }
+}
+
+impl From<PathBuf> for Source {
+    fn from(path: PathBuf) -> Self {
+        Self {
+            hint: path
+                .extension()
+                .map(|extension| extension.to_string_lossy().into_owned()),
+            path,
+            _upload: None,
+        }
+    }
+}
+
+impl From<&PathBuf> for Source {
+    fn from(path: &PathBuf) -> Self {
+        path.clone().into()
+    }
+}
+
+impl From<&str> for Source {
+    fn from(path: &str) -> Self {
+        PathBuf::from(path).into()
+    }
+}
+
+impl From<String> for Source {
+    fn from(path: String) -> Self {
+        PathBuf::from(path).into()
+    }
+}
+
+impl From<&String> for Source {
+    fn from(path: &String) -> Self {
+        PathBuf::from(path).into()
+    }
+}
+
+impl From<&UploadedFile> for Source {
+    fn from(file: &UploadedFile) -> Self {
+        Self {
+            path: file.path().to_path_buf(),
+            hint: file.client_extension().map(str::to_owned),
+            _upload: Some(file.clone()),
+        }
+    }
+}
+
+impl From<UploadedFile> for Source {
+    fn from(file: UploadedFile) -> Self {
+        (&file).into()
+    }
+}
+
+/// Turns raw rows into imported ones: skips the rows before the data, reads the headers and
+/// names each value by its column.
+struct Normalizer<'o> {
+    options: &'o ImportOptions,
+    with_header: bool,
+    headers: Option<Vec<String>>,
+}
+
+impl<'o> Normalizer<'o> {
+    fn new(options: &'o ImportOptions, with_header: bool) -> Self {
+        Self {
+            options,
+            with_header,
+            headers: None,
+        }
+    }
+
+    fn header_row(&self) -> usize {
+        self.options.header_row.unwrap_or(self.options.start_row)
+    }
+
+    fn first_data_row(&self) -> usize {
+        if self.with_header {
+            self.options.start_row.max(self.header_row() + 1)
+        } else {
+            self.options.start_row
+        }
+    }
+
+    /// The columns to read from a raw row, by position counted from 0.
+    fn select(&self, mut cells: Vec<Value>) -> Vec<Value> {
+        if let Some(columns) = &self.options.only_columns {
+            return columns
+                .iter()
+                .map(|column| {
+                    cells
+                        .get_mut(column - 1)
+                        .map_or(Value::Empty, std::mem::take)
+                })
+                .collect();
+        }
+        if let Some(limit) = self.options.limit_columns {
+            cells.truncate(limit);
+        }
+        cells
+    }
+
+    /// The imported row for the raw row at this 1-based position, or `None` for a row that
+    /// isn't data.
+    fn push(&mut self, number: usize, cells: Vec<Value>) -> Option<Row> {
+        let mut cells = self.select(cells);
+        if self.with_header && number == self.header_row() {
+            self.headers = Some(self.unique_headers(&cells));
+            return None;
+        }
+        if number < self.first_data_row() {
+            return None;
+        }
+        match &self.headers {
+            Some(headers) if self.with_header => {
+                cells.resize(headers.len(), Value::Empty);
+                Some(Row::from_cells(
+                    headers.iter().cloned().zip(cells).collect(),
+                ))
+            }
+            _ => Some(Row::from_cells(
+                cells
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, value)| (position.to_string(), value))
+                    .collect(),
+            )),
+        }
+    }
+
+    /// Header names that are unique keys: an empty header is named `column_N` after its
+    /// sheet column, and a repeated one gets a suffix: `Name`, `Name_2`.
+    fn unique_headers(&self, cells: &[Value]) -> Vec<String> {
+        let mut headers: Vec<String> = Vec::with_capacity(cells.len());
+        for (position, cell) in cells.iter().enumerate() {
+            let mut header = cell.to_string();
+            if header.is_empty() {
+                let column = self
+                    .options
+                    .only_columns
+                    .as_ref()
+                    .and_then(|columns| columns.get(position).copied())
+                    .unwrap_or(position + 1);
+                header = format!("column_{column}");
+            }
+            let base = header.clone();
+            let mut suffix = 1;
+            while headers.contains(&header) {
+                suffix += 1;
+                header = format!("{base}_{suffix}");
+            }
+            headers.push(header);
+        }
+        headers
+    }
+}
+
+impl FastExcel<'_> {
+    /// Import the selected sheet: each row under the headers of the header row.
+    ///
+    /// The format comes from the file's extension: `xlsx`, `xlsm`, `xlsb`, `xls`, `ods` or `csv`.
+    /// A file without a known extension, such as an upload, is recognized by its content.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file can't be read, isn't a spreadsheet, or has no such sheet.
+    pub fn import(&self, source: impl Into<Source>) -> laravel::Result<Vec<Row>> {
+        self.import_with(source, Some)
+    }
+
+    /// Import the selected sheet, passing each row to `callback` and keeping what it returns.
+    /// A row for which it returns `None` is left out, as the PHP package leaves out a falsy
+    /// result.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`import`](Self::import).
+    pub fn import_with<T>(
+        &self,
+        source: impl Into<Source>,
+        mut callback: impl FnMut(Row) -> Option<T>,
+    ) -> laravel::Result<Vec<T>> {
+        self.import_with_sheet_name(source, |_, row| callback(row))
+    }
+
+    /// Import the selected sheet, passing the sheet's name and each row to `callback`, as the PHP
+    /// package's `withSheetContext` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`import`](Self::import).
+    pub fn import_with_sheet_name<T>(
+        &self,
+        source: impl Into<Source>,
+        mut callback: impl FnMut(&str, Row) -> Option<T>,
+    ) -> laravel::Result<Vec<T>> {
+        let source = source.into();
+        let mut workbook = Workbook::open(&source.path, source.kind()?, &self.csv)?;
+        let index = workbook.find(&self.import.sheet)?;
+        let name = workbook.sheet_names()[index].clone();
+        let rows = self.read_sheet(&mut workbook, index)?;
+        let rows = if self.transpose {
+            crate::value::transpose(rows.into_iter().map(Ok))?
+        } else {
+            rows
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| callback(&name, row))
+            .collect())
+    }
+
+    /// Import the selected sheet into a type, one item per row, as [`Row::deserialize`] reads
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`import`](Self::import), and an error naming the row that doesn't
+    /// fit the type.
+    pub fn import_into<T: DeserializeOwned>(
+        &self,
+        source: impl Into<Source>,
+    ) -> laravel::Result<Vec<T>> {
+        self.import(source)?
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                row.deserialize().map_err(|error| {
+                    error.context(format!("row {} doesn't fit the type", index + 1))
+                })
+            })
+            .collect()
+    }
+
+    /// Import every sheet, each under its name.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`import`](Self::import).
+    pub fn import_sheets(&self, source: impl Into<Source>) -> laravel::Result<Vec<Sheet>> {
+        let source = source.into();
+        let mut workbook = Workbook::open(&source.path, source.kind()?, &self.csv)?;
+        let names = workbook.sheet_names().to_vec();
+        names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let rows = self.read_sheet(&mut workbook, index)?;
+                let rows = if self.transpose {
+                    crate::value::transpose(rows.into_iter().map(Ok))?
+                } else {
+                    rows
+                };
+                Ok(Sheet { name, rows })
+            })
+            .collect()
+    }
+
+    /// Import the selected sheet one row at a time, on a thread of its own, so a large file never
+    /// sits in memory at once. XLSX and CSV files are read as the rows are taken; other formats
+    /// are read whole on that thread first. [`transpose`](Self::transpose) doesn't apply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file's format can't be told. Errors reading the file arrive as
+    /// the rows do.
+    pub fn import_lazy(&self, source: impl Into<Source>) -> laravel::Result<RowStream> {
+        let source = source.into();
+        let kind = source.kind()?;
+        let options = self.import.clone();
+        let with_header = self.with_header;
+        let limit = self.limit_rows;
+        let csv = self.csv.clone();
+        let (sender, receiver) = mpsc::sync_channel(256);
+        let reader = std::thread::Builder::new()
+            .name("fast-excel-import".to_owned())
+            .spawn(move || {
+                let result = (|| {
+                    let mut workbook = Workbook::open(&source.path, kind, &csv)?;
+                    let index = workbook.find(&options.sheet)?;
+                    let mut normalizer = Normalizer::new(&options, with_header);
+                    let mut taken = 0;
+                    workbook.for_each_row(index, &mut |number, cells| {
+                        if limit.is_some_and(|limit| taken >= limit) {
+                            return Ok(false);
+                        }
+                        let Some(row) = normalizer.push(number, cells) else {
+                            return Ok(true);
+                        };
+                        taken += 1;
+                        Ok(sender.send(Ok(row)).is_ok())
+                    })
+                })();
+                if let Err(error) = result {
+                    let _ = sender.send(Err(error));
+                }
+            })?;
+        Ok(RowStream {
+            receiver,
+            _reader: reader,
+        })
+    }
+
+    fn read_sheet(&self, workbook: &mut Workbook, index: usize) -> laravel::Result<Vec<Row>> {
+        let mut normalizer = Normalizer::new(&self.import, self.with_header);
+        let mut rows = Vec::new();
+        let limit = self.limit_rows;
+        workbook.for_each_row(index, &mut |number, cells| {
+            if limit.is_some_and(|limit| rows.len() >= limit) {
+                return Ok(false);
+            }
+            if let Some(row) = normalizer.push(number, cells) {
+                rows.push(row);
+            }
+            Ok(true)
+        })?;
+        Ok(rows)
+    }
+}
+
+/// The rows of a sheet, read on a thread of their own as they're taken. Dropping the stream
+/// stops the reading.
+pub struct RowStream {
+    receiver: mpsc::Receiver<laravel::Result<Row>>,
+    _reader: std::thread::JoinHandle<()>,
+}
+
+impl fmt::Debug for RowStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RowStream").finish_non_exhaustive()
+    }
+}
+
+impl Iterator for RowStream {
+    type Item = laravel::Result<Row>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.receiver.recv().ok()
+    }
+}

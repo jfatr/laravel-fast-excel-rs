@@ -1,0 +1,40 @@
+[package]
+name = "laravel-fast-excel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Fast Excel (XLSX, ODS, CSV) import and export for laravel-rust, ported from rap2hpoutre/fast-excel"
+repository = "https://github.com/jfatr/laravel-fast-excel-rs"
+readme = "README.md"
+keywords = ["laravel", "excel", "xlsx", "csv", "ods"]
+categories = ["encoding", "parser-implementations", "web-programming"]
+
+[lib]
+name = "laravel_fast_excel"
+
+[dependencies]
+# Caret requirement on purpose: an exact pin (`=0.2.x`) can't be combined with applications on
+# another 0.2 patch release.
+laravel = { package = "laravel-rust", version = "0.2", default-features = false }
+calamine = { version = "0.39", default-features = false, features = [] }
+csv = "1.4"
+encoding_rs = "0.8"
+rust_xlsxwriter = { version = "0.105", default-features = false, features = ["constant_memory", "jiff"] }
+serde = "1"
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
