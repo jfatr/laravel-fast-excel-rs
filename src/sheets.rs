@@ -100,7 +100,7 @@ impl fmt::Debug for SheetCollection<'_> {
 /// One imported sheet: its name and its rows.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sheet {
-    /// The sheet's name. A CSV file has one sheet, named after the file.
+    /// The sheet's name. A CSV file has one sheet, named `Sheet1`.
     pub name: String,
     /// The sheet's rows.
     pub rows: Vec<Row>,

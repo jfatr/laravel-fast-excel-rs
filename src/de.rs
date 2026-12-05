@@ -120,6 +120,20 @@ impl<'de, 'a, I: Iterator<Item = &'a Value>> de::SeqAccess<'de> for Values<I> {
 /// a CSV file stores every cell as text.
 struct ValueDeserializer<'a>(&'a Value);
 
+/// A float with no fraction as an exact integer: `None` for a fraction, NaN, infinity, or a
+/// magnitude of 2^64 or more, beyond every integer type a cell is read into.
+pub(crate) fn whole_number(number: f64) -> Option<i128> {
+    // 2^64, exactly representable as an f64.
+    const LIMIT: f64 = 18_446_744_073_709_551_616.0;
+    if number.is_finite() && number.fract() == 0.0 && number.abs() < LIMIT {
+        // Exact: a whole float below 2^64 in magnitude fits an i128 without rounding.
+        #[allow(clippy::cast_possible_truncation)]
+        Some(number as i128)
+    } else {
+        None
+    }
+}
+
 macro_rules! lenient_number {
     ($($method:ident => $visit:ident: $t:ty,)*) => {$(
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -128,17 +142,10 @@ macro_rules! lenient_number {
                     Ok(number) => visitor.$visit(number),
                     Err(_) => self.deserialize_any(visitor),
                 },
-                Value::Float(number) if number.fract() == 0.0 => {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let whole = *number as i64;
-                    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
-                    if whole as f64 == *number {
-                        match <$t>::try_from(whole) {
-                            Ok(number) => visitor.$visit(number),
-                            Err(_) => self.deserialize_any(visitor),
-                        }
-                    } else {
-                        self.deserialize_any(visitor)
+                Value::Float(number) => {
+                    match whole_number(*number).and_then(|whole| <$t>::try_from(whole).ok()) {
+                        Some(number) => visitor.$visit(number),
+                        None => self.deserialize_any(visitor),
                     }
                 }
                 _ => self.deserialize_any(visitor),

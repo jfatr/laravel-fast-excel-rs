@@ -47,9 +47,8 @@ impl Value {
     pub fn as_i64(&self) -> Option<i64> {
         match *self {
             Self::Int(value) => Some(value),
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-            Self::Float(value) if value.fract() == 0.0 && value.abs() < i64::MAX as f64 => {
-                Some(value as i64)
+            Self::Float(value) => {
+                crate::de::whole_number(value).and_then(|whole| i64::try_from(whole).ok())
             }
             _ => None,
         }
@@ -376,18 +375,17 @@ impl serde::Serialize for Row {
 pub(crate) fn transpose(
     rows: impl Iterator<Item = laravel::Result<Row>>,
 ) -> laravel::Result<Vec<Row>> {
-    let mut columns: Vec<(String, Row)> = Vec::new();
+    let mut positions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut columns: Vec<Vec<(String, Value)>> = Vec::new();
     for (index, row) in rows.enumerate() {
         for (name, value) in row? {
-            let position =
-                if let Some(position) = columns.iter().position(|(column, _)| *column == name) {
-                    position
-                } else {
-                    columns.push((name, Row::new()));
-                    columns.len() - 1
-                };
-            columns[position].1.insert(index.to_string(), value);
+            let position = *positions.entry(name).or_insert_with(|| {
+                columns.push(Vec::new());
+                columns.len() - 1
+            });
+            // Each source row adds at most one cell per column, so its index is unique there.
+            columns[position].push((index.to_string(), value));
         }
     }
-    Ok(columns.into_iter().map(|(_, row)| row).collect())
+    Ok(columns.into_iter().map(Row::from_cells).collect())
 }

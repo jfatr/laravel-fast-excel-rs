@@ -39,6 +39,14 @@ fn path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
     dir.path().join(name)
 }
 
+/// A written CSV file's text, after the UTF-8 byte order mark it starts with by default.
+fn csv_text(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap();
+    text.strip_prefix('\u{FEFF}')
+        .expect("a CSV export starts with a byte order mark")
+        .to_owned()
+}
+
 fn zip_entry(path: &Path, name: &str) -> String {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut text = String::new();
@@ -111,7 +119,7 @@ fn csv_round_trip_reads_text_into_types() {
     let file = path(&dir, "users.csv");
     FastExcel::data(users()).export(&file).unwrap();
 
-    let text = std::fs::read_to_string(&file).unwrap();
+    let text = csv_text(&file);
     assert!(
         text.starts_with("name,age,score,active,joined_at\nAda,36,9.5,1,2024-01-31 10:20:30\n")
     );
@@ -282,7 +290,7 @@ fn limit_rows_applies_both_ways() {
         .limit_rows(3)
         .export(&file)
         .unwrap();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "n\n1\n2\n3\n");
+    assert_eq!(csv_text(&file), "n\n1\n2\n3\n");
 
     let rows = FastExcel::new().limit_rows(2).import(&file).unwrap();
     assert_eq!(rows.len(), 2);
@@ -410,7 +418,7 @@ fn transpose_both_ways() {
     .transpose()
     .export(&out)
     .unwrap();
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "0,1\n1,3\n2,4\n");
+    assert_eq!(csv_text(&out), "0,1\n1,3\n2,4\n");
 }
 
 #[test]
@@ -475,10 +483,7 @@ fn without_headers_on_export() {
         .without_headers()
         .export(&file)
         .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
-        "Ada,36\nGrace,45\n"
-    );
+    assert_eq!(csv_text(&file), "Ada,36\nGrace,45\n");
 }
 
 #[test]
@@ -516,4 +521,33 @@ fn download_has_the_right_content_type() {
         .to_str()
         .unwrap();
     assert!(disposition.contains("users.xlsx"));
+}
+
+#[test]
+fn a_multi_byte_character_across_the_decoders_chunk_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(&dir, "japanese.csv");
+    // "name\n", then ASCII padding so the two bytes of the next character sit at offsets 8191
+    // and 8192, across the reader's 8 KiB chunks, then more multi-byte text.
+    let header = "name\n";
+    let padding = "a".repeat(8191 - header.len());
+    let text = format!("{header}{padding}日本語のテキスト\n東京\n");
+    let (bytes, _, unmappable) = encoding_rs::SHIFT_JIS.encode(&text);
+    assert!(!unmappable);
+    assert_eq!(
+        &bytes[8191..8193],
+        &encoding_rs::SHIFT_JIS.encode("日").0[..]
+    );
+    std::fs::write(&file, &bytes).unwrap();
+
+    let rows = FastExcel::new()
+        .configure_csv(',', '"', "Shift_JIS", false)
+        .unwrap()
+        .import(&file)
+        .unwrap();
+    assert_eq!(
+        rows[0]["name"],
+        Value::String(format!("{padding}日本語のテキスト"))
+    );
+    assert_eq!(rows[1]["name"], Value::String("東京".into()));
 }

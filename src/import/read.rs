@@ -193,16 +193,18 @@ fn stream_xlsx(
     let mut cells = workbook.worksheet_cells_reader(name)?;
     let mut current: Option<(u32, Vec<Value>)> = None;
     while let Some(cell) = cells.next_cell()? {
-        let value = from_data_ref(cell.get_value());
-        if value.is_empty() {
-            continue;
-        }
         let (row, column) = cell.get_position();
+        // A new row ends the one before, even on an empty cell: so a row limit reads one cell
+        // past the last requested row, and no more.
         if current.as_ref().is_some_and(|(number, _)| *number != row) {
             let (number, values) = current.take().unwrap_or_default();
             if !sink(number as usize + 1, values)? {
                 return Ok(());
             }
+        }
+        let value = from_data_ref(cell.get_value());
+        if value.is_empty() {
+            continue;
         }
         let (_, values) = current.get_or_insert_with(|| (row, Vec::new()));
         let column = column as usize;
@@ -232,11 +234,55 @@ fn csv_reader(path: &Path, options: &CsvOptions) -> laravel::Result<Box<dyn BufR
         }
         return Ok(Box::new(reader));
     }
-    let bytes = std::fs::read(path)?;
-    let (text, _, _) = options.encoding.decode(&bytes);
-    Ok(Box::new(std::io::Cursor::new(
-        text.into_owned().into_bytes(),
-    )))
+    Ok(Box::new(BufReader::new(DecodingReader {
+        inner: open(path)?,
+        decoder: options.encoding.new_decoder_with_bom_removal(),
+        output: Vec::new(),
+        position: 0,
+        done: false,
+    })))
+}
+
+/// Decodes a file in another encoding to UTF-8 as it's read, a chunk at a time.
+struct DecodingReader<R> {
+    inner: R,
+    decoder: encoding_rs::Decoder,
+    output: Vec<u8>,
+    position: usize,
+    done: bool,
+}
+
+impl<R: Read> Read for DecodingReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if self.position < self.output.len() {
+                let available = &self.output[self.position..];
+                let count = available.len().min(buffer.len());
+                buffer[..count].copy_from_slice(&available[..count]);
+                self.position += count;
+                return Ok(count);
+            }
+            if self.done {
+                return Ok(0);
+            }
+            let mut chunk = [0; 8192];
+            let read = self.inner.read(&mut chunk)?;
+            let last = read == 0;
+            // Room for the worst case, so the decoder always takes the whole chunk.
+            let room = self
+                .decoder
+                .max_utf8_buffer_length(read)
+                .ok_or_else(|| std::io::Error::other("a CSV chunk is too large to decode"))?;
+            self.output.clear();
+            self.output.resize(room, 0);
+            self.position = 0;
+            let (_, _, written, _) =
+                self.decoder
+                    .decode_to_utf8(&chunk[..read], &mut self.output, last);
+            self.output.truncate(written);
+            self.done = last;
+        }
+    }
 }
 
 /// A whole number stored as a float, such as every number in an XLSX file, reads as an integer,

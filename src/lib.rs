@@ -136,7 +136,7 @@ impl Default for CsvOptions {
             delimiter: b',',
             enclosure: b'"',
             encoding: encoding_rs::UTF_8,
-            bom: false,
+            bom: true,
         }
     }
 }
@@ -325,6 +325,10 @@ impl<'a> FastExcel<'a> {
     }
 
     /// Import or export at most this many data rows per sheet. The header row doesn't count.
+    ///
+    /// A CSV import stops right after the last row. An XLSX import learns that a row ended by
+    /// reading the next cell, so it reads the first cell after the last row too, and a cell there
+    /// it can't read is an error.
     pub fn limit_rows(mut self, rows: usize) -> Self {
         self.limit_rows = Some(rows);
         self
@@ -348,8 +352,8 @@ impl<'a> FastExcel<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error when the list is empty or holds a column that is neither a number from 1
-    /// nor a column letter.
+    /// Returns an error when the list is empty, names a column twice, or holds a column that is
+    /// neither a number from 1 nor a column letter.
     pub fn only_columns<C: Into<Column>>(
         mut self,
         columns: impl IntoIterator<Item = C>,
@@ -363,6 +367,12 @@ impl<'a> FastExcel<'a> {
                 "only_columns needs at least one column",
             ));
         }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(repeated) = columns.iter().find(|column| !seen.insert(**column)) {
+            return Err(laravel::Error::msg(format!(
+                "only_columns lists column {repeated} more than once"
+            )));
+        }
         self.import.only_columns = Some(columns);
         self.import.limit_columns = None;
         Ok(self)
@@ -371,8 +381,8 @@ impl<'a> FastExcel<'a> {
     /// Swap rows and columns. On import, each column becomes a row whose values are named by the
     /// row they came from, counted from 0. On export, each column of the data becomes a row.
     ///
-    /// Transposing has to hold the whole sheet in memory, and [`import_lazy`](Self::import_lazy)
-    /// ignores it.
+    /// Transposing has to hold the whole sheet in memory, so [`import_lazy`](Self::import_lazy)
+    /// refuses it. An import callback sees the transposed rows.
     pub fn transpose(mut self) -> Self {
         self.transpose = true;
         self
@@ -380,7 +390,7 @@ impl<'a> FastExcel<'a> {
 
     /// The CSV dialect: the field delimiter, the enclosure character, the encoding to read, and
     /// whether to start a written file with a UTF-8 byte order mark. The defaults are `,`, `"`,
-    /// `UTF-8` and no mark. CSV files are always written in UTF-8.
+    /// `UTF-8` and a mark, as in the PHP package. CSV files are always written in UTF-8.
     ///
     /// # Errors
     ///

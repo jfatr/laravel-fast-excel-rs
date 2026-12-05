@@ -24,6 +24,8 @@ const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 pub(super) struct OdsSink<W: Write + Seek> {
     zip: ZipWriter<W>,
     sheets: usize,
+    /// The names written so far, lowercased: spreadsheet apps compare sheet names that way.
+    names: std::collections::HashSet<String>,
     rows: usize,
     buffer: String,
 }
@@ -48,6 +50,7 @@ impl<W: Write + Seek> OdsSink<W> {
         Ok(Self {
             zip,
             sheets: 0,
+            names: std::collections::HashSet::new(),
             rows: 0,
             buffer: String::new(),
         })
@@ -147,6 +150,14 @@ fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
+/// A sheet name without the characters a table name attribute can't hold: tabs, line breaks
+/// and characters XML 1.0 forbids.
+fn clean_sheet_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| is_xml_char(*c) && !matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
 fn escape_attribute(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
@@ -166,10 +177,32 @@ impl<W: Write + Seek> Sink for OdsSink<W> {
     fn begin_sheet(&mut self, name: Option<&str>) -> laravel::Result<()> {
         self.sheets += 1;
         self.rows = 0;
-        let name = match name {
-            Some(name) => escape_attribute(name),
-            None => format!("Sheet{}", self.sheets),
+        let name = if let Some(raw) = name {
+            // Check the name as it will be written, so two names that differ only in characters
+            // the file can't hold don't end up the same.
+            let name = clean_sheet_name(raw);
+            if name.is_empty() {
+                return Err(laravel::Error::msg(format!(
+                    "the sheet name {raw:?} has no character an ODS file can hold"
+                )));
+            }
+            if !self.names.insert(name.to_lowercase()) {
+                return Err(laravel::Error::msg(format!(
+                    "two sheets are named {name:?}: sheet names must be unique"
+                )));
+            }
+            name
+        } else {
+            let mut number = self.sheets;
+            loop {
+                let candidate = format!("Sheet{number}");
+                if self.names.insert(candidate.to_lowercase()) {
+                    break candidate;
+                }
+                number += 1;
+            }
         };
+        let name = escape_attribute(&name);
         write!(self.zip, r#"<table:table table:name="{name}">"#)?;
         Ok(())
     }

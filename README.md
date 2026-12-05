@@ -55,17 +55,21 @@ FastExcel::rows(users.iter().filter(|user| user.active).map(|user| {
 ```
 
 Rows that may fail, such as rows read lazily from the database, go through `try_rows`; the export
-stops at the first error.
+stops at the first error. As in the PHP package, the file is created before the rows are read, so
+an error found while writing, such as a failing row or a sheet name the format refuses, leaves it
+empty (XLSX) or partly written (CSV, ODS). Only several sheets to CSV are refused before the file
+is touched.
 
 ### Downloads
 
 `download` builds the file in memory and returns a `laravel::http::Download`, so a route returns it
-as it is.
+as it is. Building a spreadsheet is blocking work, so in an async handler run it with
+`laravel::task::spawn_blocking`, which keeps it off the threads that serve requests.
 
 ```rust,ignore
 async fn export(State(app): State<App>) -> laravel::Result<Download> {
     let users = User::query().get().await?;
-    FastExcel::data(users).download("users.xlsx")
+    laravel::task::spawn_blocking(move || FastExcel::data(users).download("users.xlsx")).await?
 }
 ```
 
@@ -145,14 +149,16 @@ from its content.
 
 ```rust,ignore
 async fn upload(Form(form): Form<UploadForm>) -> laravel::Result<String> {
-    let rows = FastExcel::new().import(&form.file)?;
+    // Reading the file blocks, so it runs on a blocking thread.
+    let rows = laravel::task::spawn_blocking(move || FastExcel::new().import(&form.file)).await??;
     Ok(format!("{} rows", rows.len()))
 }
 ```
 
 ### Large files
 
-`import_lazy` reads the sheet on a thread of its own and hands the rows over one at a time:
+`import_lazy` reads the sheet on a thread of its own and hands the rows over one at a time. It
+refuses `transpose`, as the PHP package does:
 
 ```rust,ignore
 for row in FastExcel::new().import_lazy("huge.xlsx")? {
@@ -160,6 +166,10 @@ for row in FastExcel::new().import_lazy("huge.xlsx")? {
     // ...
 }
 ```
+
+An XLSX file keeps each distinct text once, in a shared table, and its cells point into it. That
+table is read whole before the first row, so its size, not the number of rows, sets the memory an
+XLSX import needs. CSV files are read a row at a time; ODS, XLS and XLSB files are read whole.
 
 ### Sheets
 
@@ -207,8 +217,12 @@ Empty headers become `column_N` after their sheet column, and repeated ones get 
 | `SheetCollection` | `SheetCollection` | Named sheets; `unnamed_sheet` for `Sheet1`, `Sheet2`, ... |
 | `sheet($n)` | `sheet(n)`, `sheet_named(name)` | |
 | `withoutHeaders`, `startRow`, `headerRow`, `limitRows`, `transpose` | same, in snake case | `limit_rows` and `transpose` apply to export too, as in PHP. |
-| `limitColumns`, `onlyColumns` | `limit_columns`, `only_columns` | Return an error for an invalid column, as PHP throws. |
-| `configureCsv($delimiter, $enclosure, $encoding, $bom)` | `configure_csv(...)` | Encodings by WHATWG label. CSV is always written in UTF-8, as OpenSpout writes it. |
+| `transpose()` with an import callback: the callback runs before transposing | the callback runs on the transposed rows | A callback's results can be any type, which can't be transposed. Without `transpose`, the callback runs as each row is read. |
+| `limitRows` on an XLSX import: OpenSpout reads whole rows | the XLSX reader learns a row ended by reading the next cell | So the first cell after the last requested row is read too, and an unreadable cell there is an error. A CSV import stops right at the limit. |
+| `export` with rows that fail | the same: the error is returned and the file is left empty or partly written | Several sheets to CSV are refused before the file is opened; other errors, sheet names included, come after it is emptied, as in PHP. |
+| OpenSpout can cache a large XLSX shared strings table in temporary files | the table is held in memory | calamine, the XLSX reader, works that way; rows still stream. |
+| `limitColumns`, `onlyColumns` | `limit_columns`, `only_columns` | Return an error for an invalid or repeated column, as PHP throws. |
+| `configureCsv($delimiter, $enclosure, $encoding, $bom)` | `configure_csv(...)` | Encodings by WHATWG label. A written CSV starts with a UTF-8 byte order mark unless `bom` is `false`, as in PHP. CSV is always written in UTF-8, as OpenSpout writes it. |
 | `headerStyle`, `rowsStyle`, `setColumnStyles`, `setHeaderColumnStyles` | `header_style`, `rows_style`, `column_styles`, `header_column_styles` | `Style` covers font, colors, wrapping, alignment and number format. Styles apply to XLSX only. |
 | `hideColumnsPrefixedWith`, `stringValues`, `setColumnFormat`, `escapeFormulas`, `autoSizeColumns`, `rightToLeft` | same, in snake case | `column_format` takes `ColumnFormat::String` or `Number`. `auto_size_columns_between(min, max)` sets the bounds. |
 | `configureOptionsUsing(fn ($o) => $o->setColumnWidth(...))` | `column_widths([(column, width)])` | XLSX only. |

@@ -2,6 +2,7 @@
 
 mod read;
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -120,7 +121,9 @@ impl<'o> Normalizer<'o> {
 
     fn first_data_row(&self) -> usize {
         if self.with_header {
-            self.options.start_row.max(self.header_row() + 1)
+            self.options
+                .start_row
+                .max(self.header_row().saturating_add(1))
         } else {
             self.options.start_row
         }
@@ -176,6 +179,8 @@ impl<'o> Normalizer<'o> {
     /// sheet column, and a repeated one gets a suffix: `Name`, `Name_2`.
     fn unique_headers(&self, cells: &[Value]) -> Vec<String> {
         let mut headers: Vec<String> = Vec::with_capacity(cells.len());
+        let mut used: HashSet<String> = HashSet::with_capacity(cells.len());
+        let mut next_suffix: HashMap<String, usize> = HashMap::new();
         for (position, cell) in cells.iter().enumerate() {
             let mut header = cell.to_string();
             if header.is_empty() {
@@ -187,12 +192,18 @@ impl<'o> Normalizer<'o> {
                     .unwrap_or(position + 1);
                 header = format!("column_{column}");
             }
-            let base = header.clone();
-            let mut suffix = 1;
-            while headers.contains(&header) {
-                suffix += 1;
-                header = format!("{base}_{suffix}");
+            if used.contains(&header) {
+                let suffix = next_suffix.entry(header.clone()).or_insert(1);
+                let base = header;
+                header = loop {
+                    *suffix += 1;
+                    let candidate = format!("{base}_{suffix}");
+                    if !used.contains(&candidate) {
+                        break candidate;
+                    }
+                };
             }
+            used.insert(header.clone());
             headers.push(header);
         }
         headers
@@ -230,6 +241,10 @@ impl FastExcel<'_> {
     /// Import the selected sheet, passing the sheet's name and each row to `callback`, as the PHP
     /// package's `withSheetContext` does.
     ///
+    /// The callback runs as each row is read, so only what it keeps is held in memory. With
+    /// [`transpose`](Self::transpose), the sheet is read and transposed first and the callback
+    /// sees the transposed rows; the PHP package calls back before transposing.
+    ///
     /// # Errors
     ///
     /// Returns the errors of [`import`](Self::import).
@@ -238,24 +253,11 @@ impl FastExcel<'_> {
         source: impl Into<Source>,
         mut callback: impl FnMut(&str, Row) -> Option<T>,
     ) -> laravel::Result<Vec<T>> {
-        let source = source.into();
-        let mut workbook = Workbook::open(&source.path, source.kind()?, &self.csv)?;
-        let index = workbook.find(&self.import.sheet)?;
-        let name = workbook.sheet_names()[index].clone();
-        let rows = self.read_sheet(&mut workbook, index)?;
-        let rows = if self.transpose {
-            crate::value::transpose(rows.into_iter().map(Ok))?
-        } else {
-            rows
-        };
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| callback(&name, row))
-            .collect())
+        self.import_try(source, |name, row| Ok(callback(name, row)))
     }
 
     /// Import the selected sheet into a type, one item per row, as [`Row::deserialize`] reads
-    /// it.
+    /// it. Reading stops at the first row that doesn't fit.
     ///
     /// # Errors
     ///
@@ -265,15 +267,13 @@ impl FastExcel<'_> {
         &self,
         source: impl Into<Source>,
     ) -> laravel::Result<Vec<T>> {
-        self.import(source)?
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                row.deserialize().map_err(|error| {
-                    error.context(format!("row {} doesn't fit the type", index + 1))
-                })
-            })
-            .collect()
+        let mut number = 0;
+        self.import_try(source, |_, row| {
+            number += 1;
+            row.deserialize()
+                .map(Some)
+                .map_err(|error| error.context(format!("row {number} doesn't fit the type")))
+        })
     }
 
     /// Import every sheet, each under its name.
@@ -302,13 +302,19 @@ impl FastExcel<'_> {
 
     /// Import the selected sheet one row at a time, on a thread of its own, so a large file never
     /// sits in memory at once. XLSX and CSV files are read as the rows are taken; other formats
-    /// are read whole on that thread first. [`transpose`](Self::transpose) doesn't apply.
+    /// are read whole on that thread first.
     ///
     /// # Errors
     ///
-    /// Returns an error when the file's format can't be told. Errors reading the file arrive as
-    /// the rows do.
+    /// Returns an error when [`transpose`](Self::transpose) is set, as the PHP package refuses
+    /// to transpose a lazy import, or when the file's format can't be told. Errors reading the
+    /// file arrive as the rows do.
     pub fn import_lazy(&self, source: impl Into<Source>) -> laravel::Result<RowStream> {
+        if self.transpose {
+            return Err(laravel::Error::msg(
+                "a lazy import can't be transposed: transposing needs the whole sheet",
+            ));
+        }
         let source = source.into();
         let kind = source.kind()?;
         let options = self.import.clone();
@@ -322,18 +328,14 @@ impl FastExcel<'_> {
                 let result = (|| {
                     let mut workbook = Workbook::open(&source.path, kind, &csv)?;
                     let index = workbook.find(&options.sheet)?;
-                    let mut normalizer = Normalizer::new(&options, with_header);
-                    let mut taken = 0;
-                    workbook.for_each_row(index, &mut |number, cells| {
-                        if limit.is_some_and(|limit| taken >= limit) {
-                            return Ok(false);
-                        }
-                        let Some(row) = normalizer.push(number, cells) else {
-                            return Ok(true);
-                        };
-                        taken += 1;
-                        Ok(sender.send(Ok(row)).is_ok())
-                    })
+                    each_imported_row(
+                        &mut workbook,
+                        index,
+                        &options,
+                        with_header,
+                        limit,
+                        &mut |row| Ok(sender.send(Ok(row)).is_ok()),
+                    )
                 })();
                 if let Err(error) = result {
                     let _ = sender.send(Err(error));
@@ -345,21 +347,78 @@ impl FastExcel<'_> {
         })
     }
 
+    /// Import the selected sheet through `callback`, which keeps what it returns and stops the
+    /// import with an error.
+    fn import_try<T>(
+        &self,
+        source: impl Into<Source>,
+        mut callback: impl FnMut(&str, Row) -> laravel::Result<Option<T>>,
+    ) -> laravel::Result<Vec<T>> {
+        let source = source.into();
+        let mut workbook = Workbook::open(&source.path, source.kind()?, &self.csv)?;
+        let index = workbook.find(&self.import.sheet)?;
+        let name = workbook.sheet_names()[index].clone();
+        let mut kept = Vec::new();
+        if self.transpose {
+            let rows = self.read_sheet(&mut workbook, index)?;
+            for row in crate::value::transpose(rows.into_iter().map(Ok))? {
+                kept.extend(callback(&name, row)?);
+            }
+        } else {
+            each_imported_row(
+                &mut workbook,
+                index,
+                &self.import,
+                self.with_header,
+                self.limit_rows,
+                &mut |row| {
+                    kept.extend(callback(&name, row)?);
+                    Ok(true)
+                },
+            )?;
+        }
+        Ok(kept)
+    }
+
     fn read_sheet(&self, workbook: &mut Workbook, index: usize) -> laravel::Result<Vec<Row>> {
-        let mut normalizer = Normalizer::new(&self.import, self.with_header);
         let mut rows = Vec::new();
-        let limit = self.limit_rows;
-        workbook.for_each_row(index, &mut |number, cells| {
-            if limit.is_some_and(|limit| rows.len() >= limit) {
-                return Ok(false);
-            }
-            if let Some(row) = normalizer.push(number, cells) {
+        each_imported_row(
+            workbook,
+            index,
+            &self.import,
+            self.with_header,
+            self.limit_rows,
+            &mut |row| {
                 rows.push(row);
-            }
-            Ok(true)
-        })?;
+                Ok(true)
+            },
+        )?;
         Ok(rows)
     }
+}
+
+/// Pass each data row of a sheet to `f`, which returns `false` to stop. Reading stops as soon as
+/// `limit` rows were taken, so no record past the limit is read.
+fn each_imported_row(
+    workbook: &mut Workbook,
+    index: usize,
+    options: &ImportOptions,
+    with_header: bool,
+    limit: Option<usize>,
+    f: &mut dyn FnMut(Row) -> laravel::Result<bool>,
+) -> laravel::Result<()> {
+    if limit == Some(0) {
+        return Ok(());
+    }
+    let mut normalizer = Normalizer::new(options, with_header);
+    let mut taken = 0;
+    workbook.for_each_row(index, &mut |number, cells| {
+        let Some(row) = normalizer.push(number, cells) else {
+            return Ok(true);
+        };
+        taken += 1;
+        Ok(f(row)? && limit.is_none_or(|limit| taken < limit))
+    })
 }
 
 /// The rows of a sheet, read on a thread of their own as they're taken. Dropping the stream

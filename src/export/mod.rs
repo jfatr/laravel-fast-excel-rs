@@ -4,7 +4,6 @@ mod csv;
 mod ods;
 mod xlsx;
 
-use std::fs::File;
 use std::io::{BufWriter, Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
 
@@ -27,6 +26,12 @@ impl FastExcel<'_> {
     /// Write the data to this file, in the format its name ends with: `csv`, `ods`, or XLSX for
     /// any other name. Returns the file's absolute path.
     ///
+    /// Several sheets to CSV are refused before the file is touched. Otherwise the file is
+    /// created, or emptied, as `File::create` does, and then written, as in the PHP package: an
+    /// error found while writing, such as a row that fails or a sheet name the format refuses,
+    /// leaves the file empty or partly written. An XLSX file is written in one go at the end, so a
+    /// failed XLSX export leaves it empty.
+    ///
     /// # Errors
     ///
     /// Returns an error when a row fails, when a CSV file would hold several sheets, when the
@@ -35,14 +40,16 @@ impl FastExcel<'_> {
     pub fn export(self, path: impl AsRef<Path>) -> laravel::Result<PathBuf> {
         let path = path.as_ref();
         let format = Format::for_export(path);
-        let file = File::create(path).map_err(|error| {
-            laravel::Error::from(error).context(format!("couldn't create {}", path.display()))
-        })?;
-        let mut file = BufWriter::new(file);
+        self.validate(format)?;
+        let couldnt = |error: std::io::Error| {
+            laravel::Error::from(error).context(format!("couldn't write {}", path.display()))
+        };
+        let mut file = BufWriter::new(std::fs::File::create(path).map_err(couldnt)?);
         self.write_to(format, &mut file)?;
-        file.into_inner()
-            .map_err(std::io::IntoInnerError::into_error)?
-            .sync_all()?;
+        let file = file
+            .into_inner()
+            .map_err(|error| couldnt(error.into_error()))?;
+        file.sync_all().map_err(couldnt)?;
         Ok(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
     }
 
@@ -74,7 +81,18 @@ impl FastExcel<'_> {
         Ok(Download::new(name, bytes).content_type(format.content_type()))
     }
 
+    /// Refuse what the format can't hold before anything is written.
+    fn validate(&self, format: Format) -> laravel::Result<()> {
+        if format == Format::Csv && matches!(&self.data, Data::Sheets(sheets) if sheets.len() > 1) {
+            return Err(laravel::Error::msg(
+                "a CSV file holds one sheet: export several sheets to XLSX or ODS",
+            ));
+        }
+        Ok(())
+    }
+
     fn write_to<W: Write + Seek + Send>(self, format: Format, out: &mut W) -> laravel::Result<()> {
+        self.validate(format)?;
         let sheets: Vec<(Option<String>, Rows<'_>, bool)> = match self.data {
             Data::None => Vec::new(),
             Data::Sheet(rows) => vec![(None, rows, false)],
@@ -84,11 +102,6 @@ impl FastExcel<'_> {
                 .map(|(name, rows)| (name, rows, true))
                 .collect(),
         };
-        if format == Format::Csv && sheets.len() > 1 {
-            return Err(laravel::Error::msg(
-                "a CSV file holds one sheet: export several sheets to XLSX or ODS",
-            ));
-        }
         let writer = Writer {
             options: &self.export,
             with_header: self.with_header,
