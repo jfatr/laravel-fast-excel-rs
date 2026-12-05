@@ -72,7 +72,13 @@ impl<W: Write + Seek> OdsSink<W> {
         buffer.push_str("<table:table-row>");
         for value in values {
             match &value {
-                Value::Empty => buffer.push_str("<table:table-cell/>"),
+                Value::Empty | Value::Null => buffer.push_str("<table:table-cell/>"),
+                Value::Interval(interval) => {
+                    let _ = write!(
+                        buffer,
+                        r#"<table:table-cell office:value-type="string"><text:p>{interval}</text:p></table:table-cell>"#,
+                    );
+                }
                 Value::Bool(flag) => {
                     let _ = write!(
                         buffer,

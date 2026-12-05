@@ -4,9 +4,10 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
-use calamine::{Data, DataRef, ExcelDateTime, Ods, Reader, Sheets, Xls, Xlsb, Xlsx};
+use calamine::{Data, ExcelDateTime, Ods, Reader, Sheets, Xls, Xlsb};
 use laravel::time::civil::{Date, DateTime};
 
+use super::xlsx::XlsxBook;
 use crate::{CsvOptions, SheetSelector, Value};
 
 type FileReader = BufReader<File>;
@@ -67,20 +68,20 @@ fn open(path: &Path) -> laravel::Result<File> {
 }
 
 pub(crate) enum Workbook {
-    Xlsx(Box<Xlsx<FileReader>>, Vec<String>),
+    Xlsx(Box<XlsxBook>, Vec<String>),
     Other(Box<Sheets<FileReader>>, Vec<String>),
     Csv(Box<dyn BufRead + Send>, CsvOptions, Vec<String>),
 }
 
 /// Receives each raw row; returns `false` to stop reading.
-pub(crate) type RowSink<'s> = dyn FnMut(usize, Vec<Value>) -> laravel::Result<bool> + 's;
+pub(crate) type RowSink<'s> = dyn FnMut(usize, Vec<(usize, Value)>) -> laravel::Result<bool> + 's;
 
 impl Workbook {
     pub(crate) fn open(path: &Path, kind: Kind, csv: &CsvOptions) -> laravel::Result<Self> {
         let reader = || -> laravel::Result<FileReader> { Ok(BufReader::new(open(path)?)) };
         Ok(match kind {
             Kind::Xlsx => {
-                let workbook = Xlsx::new(reader()?)?;
+                let workbook = XlsxBook::open(path)?;
                 let names = workbook.sheet_names();
                 Self::Xlsx(Box::new(workbook), names)
             }
@@ -106,23 +107,15 @@ impl Workbook {
         }
     }
 
-    /// The position of the selected sheet, counted from 0.
-    pub(crate) fn find(&self, selector: &SheetSelector) -> laravel::Result<usize> {
+    /// The position of the selected sheet, counted from 0; `None` when the file has no such
+    /// sheet, which the PHP package imports as no rows.
+    pub(crate) fn find(&self, selector: &SheetSelector) -> Option<usize> {
         let names = self.sheet_names();
         match selector {
-            SheetSelector::Index(number) => number
-                .checked_sub(1)
-                .filter(|index| *index < names.len())
-                .ok_or_else(|| {
-                    laravel::Error::msg(format!(
-                        "the file has no sheet {number}: its sheets are counted from 1 and it has {}",
-                        names.len()
-                    ))
-                }),
-            SheetSelector::Name(name) => names
-                .iter()
-                .position(|candidate| candidate == name)
-                .ok_or_else(|| laravel::Error::msg(format!("the file has no sheet named {name:?}"))),
+            SheetSelector::Index(number) => {
+                number.checked_sub(1).filter(|index| *index < names.len())
+            }
+            SheetSelector::Name(name) => names.iter().position(|candidate| candidate == name),
         }
     }
 
@@ -137,91 +130,31 @@ impl Workbook {
                 laravel::Error::msg(format!("the file has no sheet {}", index + 1))
             })?;
         match self {
-            Self::Xlsx(workbook, _) => stream_xlsx(workbook, &name, sink),
+            Self::Xlsx(workbook, _) => workbook.for_each_row(index, sink),
             Self::Other(workbook, _) => {
                 let range = workbook.worksheet_range(&name)?;
                 let Some((first_row, first_column)) = range.start() else {
                     return Ok(());
                 };
-                for (offset, cells) in range.rows().enumerate() {
+                let _ = first_row;
+                let mut read = 0;
+                for cells in range.rows() {
                     let mut row = vec![Value::Empty; first_column as usize];
                     row.extend(cells.iter().map(from_data));
-                    trim_end(&mut row);
-                    if row.is_empty() {
+                    if row.iter().all(Value::is_empty) {
                         continue;
                     }
-                    if !sink(first_row as usize + offset + 1, row)? {
+                    read += 1;
+                    if !sink(read, row.into_iter().enumerate().collect())? {
                         break;
                     }
                 }
                 Ok(())
             }
             Self::Csv(reader, options, _) => {
-                let mut csv = csv::ReaderBuilder::new()
-                    .has_headers(false)
-                    .flexible(true)
-                    .delimiter(options.delimiter)
-                    .quote(options.enclosure)
-                    .from_reader(reader);
-                let mut record = csv::StringRecord::new();
-                let mut number = 0;
-                while csv.read_record(&mut record)? {
-                    number += 1;
-                    if record.iter().all(str::is_empty) {
-                        continue;
-                    }
-                    let row = record
-                        .iter()
-                        .map(|field| Value::String(field.to_owned()))
-                        .collect();
-                    if !sink(number, row)? {
-                        break;
-                    }
-                }
-                Ok(())
+                super::csv::for_each_row(reader, options.delimiter, options.enclosure, sink)
             }
         }
-    }
-}
-
-/// Stream an XLSX sheet cell by cell, one row at a time.
-fn stream_xlsx(
-    workbook: &mut Xlsx<FileReader>,
-    name: &str,
-    sink: &mut RowSink<'_>,
-) -> laravel::Result<()> {
-    let mut cells = workbook.worksheet_cells_reader(name)?;
-    let mut current: Option<(u32, Vec<Value>)> = None;
-    while let Some(cell) = cells.next_cell()? {
-        let (row, column) = cell.get_position();
-        // A new row ends the one before, even on an empty cell: so a row limit reads one cell
-        // past the last requested row, and no more.
-        if current.as_ref().is_some_and(|(number, _)| *number != row) {
-            let (number, values) = current.take().unwrap_or_default();
-            if !sink(number as usize + 1, values)? {
-                return Ok(());
-            }
-        }
-        let value = from_data_ref(cell.get_value());
-        if value.is_empty() {
-            continue;
-        }
-        let (_, values) = current.get_or_insert_with(|| (row, Vec::new()));
-        let column = column as usize;
-        if values.len() <= column {
-            values.resize(column + 1, Value::Empty);
-        }
-        values[column] = value;
-    }
-    if let Some((number, values)) = current {
-        sink(number as usize + 1, values)?;
-    }
-    Ok(())
-}
-
-fn trim_end(row: &mut Vec<Value>) {
-    while row.last().is_some_and(Value::is_empty) {
-        row.pop();
     }
 }
 
@@ -346,20 +279,5 @@ fn from_data(data: &Data) -> Value {
         Data::DateTimeIso(text) => iso_date(text),
         Data::DurationIso(text) => Value::String(text.clone()),
         Data::Error(error) => Value::String(error.to_string()),
-    }
-}
-
-fn from_data_ref(data: &DataRef<'_>) -> Value {
-    match data {
-        DataRef::Empty => Value::Empty,
-        DataRef::Int(value) => Value::Int(*value),
-        DataRef::Float(value) => number(*value),
-        DataRef::String(value) => Value::String(value.clone()),
-        DataRef::SharedString(value) => Value::String((*value).to_owned()),
-        DataRef::Bool(value) => Value::Bool(*value),
-        DataRef::DateTime(serial) => excel_date(serial),
-        DataRef::DateTimeIso(text) => iso_date(text),
-        DataRef::DurationIso(text) => Value::String(text.clone()),
-        DataRef::Error(error) => Value::String(error.to_string()),
     }
 }

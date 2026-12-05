@@ -61,7 +61,7 @@ use std::path::Path;
 pub use import::{RowStream, Source};
 pub use sheets::{Sheet, SheetCollection};
 pub use style::{Align, Style};
-pub use value::{Row, Value};
+pub use value::{Interval, Row, Value};
 
 /// A spreadsheet file format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

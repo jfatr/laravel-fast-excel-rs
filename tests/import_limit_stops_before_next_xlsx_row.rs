@@ -1,5 +1,5 @@
-//! An XLSX import with a row limit reads one cell past the last row, as the README documents, and
-//! no further.
+//! An XLSX import with a row limit stops at the end of the last requested row, as `OpenSpout`
+//! stops reading once `FastExcel` has taken it.
 
 mod common;
 
@@ -14,10 +14,10 @@ fn numbers(dir: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 #[test]
-fn a_broken_cell_two_rows_past_the_limit_is_never_read() {
+fn a_broken_cell_right_after_the_limit_is_never_read() {
     let dir = tempfile::tempdir().unwrap();
     let file = numbers(&dir);
-    common::break_xlsx_cell(&file, "A4");
+    common::break_xlsx_cell(&file, "A3");
     assert!(
         FastExcel::new().import(&file).is_err(),
         "the edited cell reads fine"
@@ -36,10 +36,10 @@ fn a_broken_cell_two_rows_past_the_limit_is_never_read() {
 }
 
 #[test]
-fn a_broken_cell_right_after_the_limit_is_reported() {
+fn a_broken_cell_in_the_last_requested_row_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let file = numbers(&dir);
-    common::break_xlsx_cell(&file, "A3");
+    common::break_xlsx_cell(&file, "A2");
 
     assert!(FastExcel::new().limit_rows(1).import(&file).is_err());
 }

@@ -236,7 +236,8 @@ fn parse_number(text: &str) -> Option<Value> {
 #[allow(clippy::cast_precision_loss)]
 fn display_width(value: &Value) -> f64 {
     match value {
-        Value::Empty => 0.0,
+        Value::Empty | Value::Null => 0.0,
+        Value::Interval(interval) => interval.to_string().len() as f64,
         Value::Bool(true) => 4.0,
         Value::Bool(false) => 5.0,
         Value::Int(_) | Value::Float(_) => value.to_string().len() as f64,

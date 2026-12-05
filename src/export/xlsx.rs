@@ -158,7 +158,16 @@ impl<'o> XlsxSink<'o> {
                 Formats::new(style.as_ref())
             });
             match value {
-                Value::Empty => {
+                Value::Interval(interval) => {
+                    let text = interval.to_string();
+                    match &formats.plain {
+                        Some(format) => worksheet
+                            .write_string_with_format(row, col, &text, format)
+                            .map(drop)?,
+                        None => worksheet.write_string(row, col, &text).map(drop)?,
+                    }
+                }
+                Value::Empty | Value::Null => {
                     if let Some(format) = &formats.plain {
                         worksheet.write_blank(row, col, format)?;
                     }

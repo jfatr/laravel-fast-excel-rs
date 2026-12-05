@@ -1,6 +1,10 @@
 //! Reading XLSX, XLS, ODS and CSV files.
 
+mod csv;
+mod php;
 mod read;
+mod xlsx;
+mod xml;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -129,67 +133,76 @@ impl<'o> Normalizer<'o> {
         }
     }
 
-    /// The columns to read from a raw row, by position counted from 0.
-    fn select(&self, mut cells: Vec<Value>) -> Vec<Value> {
+    /// The cells to read from a raw row, keyed by column as the PHP array holds them.
+    fn select(&self, cells: Vec<(usize, Value)>) -> Vec<(usize, Value)> {
         if let Some(columns) = &self.options.only_columns {
+            let mut cells = cells;
             return columns
                 .iter()
-                .map(|column| {
-                    cells
-                        .get_mut(column - 1)
-                        .map_or(Value::Empty, std::mem::take)
+                .enumerate()
+                .map(|(position, column)| {
+                    let value = cells
+                        .iter_mut()
+                        .find(|(key, _)| *key + 1 == *column)
+                        .map_or(Value::Null, |(_, value)| std::mem::take(value));
+                    (position, value)
                 })
                 .collect();
         }
         if let Some(limit) = self.options.limit_columns {
-            cells.truncate(limit);
+            return cells
+                .into_iter()
+                .take(limit)
+                .map(|(_, value)| value)
+                .enumerate()
+                .collect();
         }
         cells
     }
 
     /// The imported row for the raw row at this 1-based position, or `None` for a row that
     /// isn't data.
-    fn push(&mut self, number: usize, cells: Vec<Value>) -> Option<Row> {
-        let mut cells = self.select(cells);
+    fn push(&mut self, number: usize, cells: Vec<(usize, Value)>) -> laravel::Result<Option<Row>> {
+        let cells = self.select(cells);
         if self.with_header && number == self.header_row() {
-            self.headers = Some(self.unique_headers(&cells));
-            return None;
+            self.headers = Some(self.unique_headers(&cells)?);
+            return Ok(None);
         }
         if number < self.first_data_row() {
-            return None;
+            return Ok(None);
         }
-        match &self.headers {
+        Ok(match &self.headers {
             Some(headers) if self.with_header => {
-                cells.resize(headers.len(), Value::Empty);
+                let mut values: Vec<Value> = cells.into_iter().map(|(_, value)| value).collect();
+                values.resize(headers.len(), Value::Null);
                 Some(Row::from_cells(
-                    headers.iter().cloned().zip(cells).collect(),
+                    headers.iter().cloned().zip(values).collect(),
                 ))
             }
             _ => Some(Row::from_cells(
                 cells
                     .into_iter()
-                    .enumerate()
-                    .map(|(position, value)| (position.to_string(), value))
+                    .map(|(column, value)| (column.to_string(), value))
                     .collect(),
             )),
-        }
+        })
     }
 
     /// Header names that are unique keys: an empty header is named `column_N` after its
     /// sheet column, and a repeated one gets a suffix: `Name`, `Name_2`.
-    fn unique_headers(&self, cells: &[Value]) -> Vec<String> {
+    fn unique_headers(&self, cells: &[(usize, Value)]) -> laravel::Result<Vec<String>> {
         let mut headers: Vec<String> = Vec::with_capacity(cells.len());
         let mut used: HashSet<String> = HashSet::with_capacity(cells.len());
         let mut next_suffix: HashMap<String, usize> = HashMap::new();
-        for (position, cell) in cells.iter().enumerate() {
-            let mut header = cell.to_string();
+        for (key, cell) in cells {
+            let mut header = header_text(cell)?;
             if header.is_empty() {
                 let column = self
                     .options
                     .only_columns
                     .as_ref()
-                    .and_then(|columns| columns.get(position).copied())
-                    .unwrap_or(position + 1);
+                    .and_then(|columns| columns.get(*key).copied())
+                    .unwrap_or(key + 1);
                 header = format!("column_{column}");
             }
             if used.contains(&header) {
@@ -206,8 +219,23 @@ impl<'o> Normalizer<'o> {
             used.insert(header.clone());
             headers.push(header);
         }
-        headers
+        Ok(headers)
     }
+}
+
+/// The header the PHP package makes of a cell: `toStrings()`, then `(string)`.
+fn header_text(cell: &Value) -> laravel::Result<String> {
+    Ok(match cell {
+        Value::Empty | Value::Null | Value::Bool(false) => String::new(),
+        Value::Bool(true) => "1".to_owned(),
+        Value::Float(value) => php::float_to_string(*value),
+        Value::Interval(_) => {
+            return Err(laravel::Error::msg(
+                "Object of class DateInterval could not be converted to string",
+            ));
+        }
+        other => other.to_string(),
+    })
 }
 
 impl FastExcel<'_> {
@@ -218,7 +246,8 @@ impl FastExcel<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error when the file can't be read, isn't a spreadsheet, or has no such sheet.
+    /// Returns an error when the file can't be read or isn't a spreadsheet. A sheet the file
+    /// doesn't have imports as no rows, as in PHP.
     pub fn import(&self, source: impl Into<Source>) -> laravel::Result<Vec<Row>> {
         self.import_with(source, Some)
     }
@@ -327,7 +356,9 @@ impl FastExcel<'_> {
             .spawn(move || {
                 let result = (|| {
                     let mut workbook = Workbook::open(&source.path, kind, &csv)?;
-                    let index = workbook.find(&options.sheet)?;
+                    let Some(index) = workbook.find(&options.sheet) else {
+                        return Ok(());
+                    };
                     each_imported_row(
                         &mut workbook,
                         index,
@@ -356,7 +387,9 @@ impl FastExcel<'_> {
     ) -> laravel::Result<Vec<T>> {
         let source = source.into();
         let mut workbook = Workbook::open(&source.path, source.kind()?, &self.csv)?;
-        let index = workbook.find(&self.import.sheet)?;
+        let Some(index) = workbook.find(&self.import.sheet) else {
+            return Ok(Vec::new());
+        };
         let name = workbook.sheet_names()[index].clone();
         let mut kept = Vec::new();
         if self.transpose {
@@ -413,7 +446,7 @@ fn each_imported_row(
     let mut normalizer = Normalizer::new(options, with_header);
     let mut taken = 0;
     workbook.for_each_row(index, &mut |number, cells| {
-        let Some(row) = normalizer.push(number, cells) else {
+        let Some(row) = normalizer.push(number, cells)? else {
             return Ok(true);
         };
         taken += 1;

@@ -189,8 +189,14 @@ fn several_sheets_round_trip_by_name() {
         assert_eq!(teams, sheets[1].rows);
         let teams = FastExcel::new().sheet(2).import(&file).unwrap();
         assert_eq!(teams, sheets[1].rows);
-        assert!(FastExcel::new().sheet(4).import(&file).is_err());
-        assert!(FastExcel::new().sheet_named("Nope").import(&file).is_err());
+        assert_eq!(
+            FastExcel::new().sheet(4).import(&file).unwrap(),
+            [] as [laravel_fast_excel::Row; 0]
+        );
+        assert_eq!(
+            FastExcel::new().sheet_named("Nope").import(&file).unwrap(),
+            [] as [laravel_fast_excel::Row; 0]
+        );
     }
 }
 
@@ -245,7 +251,7 @@ fn formulas_are_written_unless_escaped() {
         .unwrap();
     assert!(!zip_entry(&escaped, "xl/worksheets/sheet1.xml").contains("<f>"));
     let rows = FastExcel::new().import(&escaped).unwrap();
-    assert_eq!(rows[0]["b"], Value::String("=A2*2".into()));
+    assert_eq!(rows[0]["b"], Value::Null);
 }
 
 #[test]
@@ -315,7 +321,7 @@ fn start_row_header_row_and_padding() {
     assert_eq!(rows[0], Row::new().with("name", "Ada").with("age", "36"));
     assert_eq!(
         rows[1],
-        Row::new().with("name", "Grace").with("age", Value::Empty)
+        Row::new().with("name", "Grace").with("age", Value::Null)
     );
 
     let rows = FastExcel::new()
@@ -325,7 +331,7 @@ fn start_row_header_row_and_padding() {
         .unwrap();
     assert_eq!(
         rows,
-        [Row::new().with("name", "Grace").with("age", Value::Empty)]
+        [Row::new().with("name", "Grace").with("age", Value::Null)]
     );
 
     let rows = FastExcel::new()

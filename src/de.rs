@@ -12,7 +12,8 @@ pub(crate) fn from_row<T: DeserializeOwned>(row: &Row) -> laravel::Result<T> {
 
 pub(crate) fn to_json(value: &Value) -> serde_json::Value {
     match value {
-        Value::Empty => serde_json::Value::Null,
+        Value::Empty | Value::Null => serde_json::Value::Null,
+        Value::Interval(value) => value.to_string().into(),
         Value::Bool(value) => (*value).into(),
         Value::Int(value) => (*value).into(),
         Value::Float(value) => {
@@ -159,7 +160,8 @@ impl<'de> de::Deserializer<'de> for ValueDeserializer<'_> {
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.0 {
-            Value::Empty => visitor.visit_none(),
+            Value::Empty | Value::Null => visitor.visit_none(),
+            Value::Interval(value) => visitor.visit_string(value.to_string()),
             Value::Bool(value) => visitor.visit_bool(*value),
             Value::Int(value) => visitor.visit_i64(*value),
             Value::Float(value) => visitor.visit_f64(*value),

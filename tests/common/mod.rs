@@ -35,7 +35,7 @@ pub fn break_xlsx_cell(path: &Path, reference: &str) {
         let start = xml.find(&marker).expect("the cell exists");
         let end = start + xml[start..].find("</c>").unwrap() + "</c>".len();
         format!(
-            r#"{}<c r="{reference}" t="n"><v>abc</v></c>{}"#,
+            r#"{}<c r="{reference}" t="s"><v>999</v></c>{}"#,
             &xml[..start],
             &xml[end..]
         )

@@ -1,5 +1,5 @@
-//! An XLSX import with a row limit reads no further than the first cell after the last row, even
-//! when that cell is empty.
+//! An XLSX import with a row limit reads nothing past the last requested row, even when the next
+//! rows hold an empty or a broken cell.
 
 mod common;
 

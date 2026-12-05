@@ -10,7 +10,7 @@ read ODS, XLS and XLSB files.
 ```toml
 [dependencies]
 laravel = { package = "laravel-rust", version = "0.2" }
-laravel-fast-excel = "0.1"
+laravel-fast-excel = "0.2"
 ```
 
 Requires Rust 1.99 and laravel-rust 0.2.
@@ -215,10 +215,10 @@ Empty headers become `column_N` after their sheet column, and repeated ones get 
 | `importSheets`, `withSheetsNames` | `import_sheets` | Every `Sheet` carries its name. |
 | `withSheetContext` | `import_with_sheet_name` | |
 | `SheetCollection` | `SheetCollection` | Named sheets; `unnamed_sheet` for `Sheet1`, `Sheet2`, ... |
-| `sheet($n)` | `sheet(n)`, `sheet_named(name)` | |
+| `sheet($n)` | `sheet(n)`, `sheet_named(name)` | A sheet the file doesn't have imports as no rows, as in PHP. |
+| Cell values on import | `Value` | XLSX and CSV are read as OpenSpout reads them: rows as wide as the sheet's dimension, cells typed by their number format (`Value::DateTime`, `Value::Interval` for `[h]:mm:ss`), `Value::Null` for errors, text starting with `=` and the padding of short rows, and PHP's `fgetcsv()` quoting rules. |
 | `withoutHeaders`, `startRow`, `headerRow`, `limitRows`, `transpose` | same, in snake case | `limit_rows` and `transpose` apply to export too, as in PHP. |
 | `transpose()` with an import callback: the callback runs before transposing | the callback runs on the transposed rows | A callback's results can be any type, which can't be transposed. Without `transpose`, the callback runs as each row is read. |
-| `limitRows` on an XLSX import: OpenSpout reads whole rows | the XLSX reader learns a row ended by reading the next cell | So the first cell after the last requested row is read too, and an unreadable cell there is an error. A CSV import stops right at the limit. |
 | `export` with rows that fail | the same: the error is returned and the file is left empty or partly written | Several sheets to CSV are refused before the file is opened; other errors, sheet names included, come after it is emptied, as in PHP. |
 | OpenSpout can cache a large XLSX shared strings table in temporary files | the table is held in memory | calamine, the XLSX reader, works that way; rows still stream. |
 | `limitColumns`, `onlyColumns` | `limit_columns`, `only_columns` | Return an error for an invalid or repeated column, as PHP throws. |

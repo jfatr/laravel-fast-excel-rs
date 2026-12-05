@@ -39,22 +39,19 @@ fn without_transpose_the_callback_runs_once_per_data_row() {
 }
 
 #[test]
-fn the_callback_runs_before_a_later_csv_row_fails() {
+fn invalid_utf8_in_a_csv_reads_as_replacement_characters() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("users.csv");
     std::fs::write(&file, b"name\nAda\nJos\xE9\n").unwrap();
 
     let mut seen = Vec::new();
-    let result = FastExcel::new().import_with(&file, |row| {
-        seen.push(row["name"].to_string());
-        Some(())
-    });
-    assert!(result.is_err(), "invalid UTF-8 reads fine");
-    assert_eq!(
-        seen,
-        ["Ada"],
-        "the callback didn't run as the rows were read"
-    );
+    FastExcel::new()
+        .import_with(&file, |row| {
+            seen.push(row["name"].to_string());
+            Some(())
+        })
+        .unwrap();
+    assert_eq!(seen, ["Ada", "Jos\u{FFFD}"]);
 }
 
 #[test]
@@ -72,6 +69,9 @@ fn the_callback_runs_before_a_later_xlsx_row_fails() {
         Some(())
     });
     assert!(result.is_err(), "the edited cell reads fine");
-    // Row 3 is still waiting for its end when row 4's cell fails; row 2 was already handed over.
-    assert_eq!(seen, ["1"], "the callback didn't run as the rows were read");
+    assert_eq!(
+        seen,
+        ["1", "2"],
+        "the callback didn't run as the rows were read"
+    );
 }

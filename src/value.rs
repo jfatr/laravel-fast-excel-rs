@@ -24,6 +24,35 @@ pub enum Value {
     String(String),
     /// A date and time, without a time zone, as spreadsheets store them.
     DateTime(DateTime),
+    /// A cell the PHP package reads as `null`: an error, a formula without a result, or text
+    /// that starts with `=`; also the padding of a row shorter than its headers.
+    Null,
+    /// A duration, from a cell formatted as one such as `[h]:mm:ss`.
+    Interval(Interval),
+}
+
+/// A duration in hours, minutes and seconds, as PHP's `DateInterval` holds a cell's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Interval {
+    /// Whole hours, which may exceed a day.
+    pub hours: i64,
+    /// Minutes past the hours.
+    pub minutes: i64,
+    /// Seconds past the minutes.
+    pub seconds: i64,
+    /// Whether the duration is negative.
+    pub invert: bool,
+}
+
+impl fmt::Display for Interval {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = if self.invert { "-" } else { "" };
+        write!(
+            f,
+            "{sign}{}:{:02}:{:02}",
+            self.hours, self.minutes, self.seconds
+        )
+    }
 }
 
 impl Value {
@@ -89,7 +118,8 @@ impl Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => Ok(()),
+            Self::Empty | Self::Null => Ok(()),
+            Self::Interval(interval) => write!(f, "{interval}"),
             Self::Bool(value) => f.write_str(if *value { "1" } else { "0" }),
             Self::Int(value) => write!(f, "{value}"),
             Self::Float(value) => write_float(f, *value),
@@ -350,7 +380,8 @@ impl std::ops::Index<&str> for Row {
 impl serde::Serialize for Value {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Empty => serializer.serialize_none(),
+            Self::Empty | Self::Null => serializer.serialize_none(),
+            Self::Interval(value) => serializer.collect_str(value),
             Self::Bool(value) => serializer.serialize_bool(*value),
             Self::Int(value) => serializer.serialize_i64(*value),
             Self::Float(value) => serializer.serialize_f64(*value),
