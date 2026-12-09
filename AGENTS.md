@@ -20,7 +20,7 @@ rules.
 
 ## laravel-rust
 
-7. Depend on `laravel-rust` with a caret requirement (`version = "0.2"`), never an exact pin.
+7. Depend on `laravel-rust` with a caret requirement (`version = "0.3"`), never an exact pin.
 8. Use the framework's public facade (`laravel::…`), never one of its internal crates and never a
    `#[doc(hidden)]` item.
 

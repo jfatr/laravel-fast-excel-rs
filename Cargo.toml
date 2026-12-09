@@ -1,6 +1,6 @@
 [package]
 name = "laravel-fast-excel"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -14,9 +14,9 @@ categories = ["encoding", "parser-implementations", "web-programming"]
 name = "laravel_fast_excel"
 
 [dependencies]
-# Caret requirement on purpose: an exact pin (`=0.2.x`) can't be combined with applications on
-# another 0.2 patch release.
-laravel = { package = "laravel-rust", version = "0.2", default-features = false }
+# Caret requirement on purpose: an exact pin (`=0.3.x`) can't be combined with applications on
+# another 0.3 patch release.
+laravel = { package = "laravel-rust", version = "0.3", default-features = false }
 calamine = { version = "0.39", default-features = false, features = [] }
 csv = "1.4"
 quick-xml = "0.39"
