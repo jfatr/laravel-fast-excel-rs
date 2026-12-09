@@ -9,11 +9,11 @@ read ODS, XLS and XLSB files.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.2" }
-laravel-fast-excel = "0.2"
+laravel = { package = "laravel-rust", version = "0.3" }
+laravel-fast-excel = "0.3"
 ```
 
-Requires Rust 1.99 and laravel-rust 0.2.
+Requires Rust 1.99 and laravel-rust 0.3.
 
 ## Export
 
