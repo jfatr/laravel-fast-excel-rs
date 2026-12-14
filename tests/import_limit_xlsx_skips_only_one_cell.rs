@@ -26,3 +26,33 @@ fn an_empty_cell_after_the_limit_ends_the_lookahead() {
     let rows = FastExcel::new().limit_rows(1).import(&file);
     assert!(rows.is_ok(), "{rows:?}");
 }
+
+#[test]
+fn sparse_rows_without_dimensions_keep_gaps_and_last_writes() {
+    use laravel_fast_excel::Value;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sparse.xlsx");
+    FastExcel::rows([Row::new().with("n", 1)])
+        .export(&file)
+        .unwrap();
+    common::edit_entry(&file, "xl/worksheets/sheet1.xml", |_| {
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="D1"><v>4</v></c><c r="A1"><v>1</v></c><c r="D1"><v>8</v></c></row>
+        </sheetData></worksheet>"#
+            .to_owned()
+    });
+    let rows = FastExcel::new()
+        .without_headers()
+        .only_columns(["D", "B", "A", "E"])
+        .unwrap()
+        .import(&file)
+        .unwrap();
+    assert_eq!(
+        rows,
+        [Row::new()
+            .with("0", 8)
+            .with("1", Value::Empty)
+            .with("2", 1)
+            .with("3", Value::Null)]
+    );
+}

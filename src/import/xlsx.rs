@@ -247,41 +247,63 @@ impl ReadCell {
 }
 
 /// The cells of a row, by column, in the order `OpenSpout`'s array holds them.
-struct RowCells(Vec<(usize, ReadCell)>);
+struct RowCells {
+    cells: Vec<(usize, ReadCell)>,
+    ordered: bool,
+}
 
 impl RowCells {
     fn filled(width: usize) -> Self {
-        Self(
-            (0..width)
+        Self {
+            cells: (0..width)
                 .map(|column| (column, ReadCell::empty()))
                 .collect(),
-        )
+            ordered: true,
+        }
     }
 
     fn set(&mut self, column: usize, cell: ReadCell) {
-        match self.0.iter_mut().find(|(index, _)| *index == column) {
-            Some(slot) => slot.1 = cell,
-            None => self.0.push((column, cell)),
+        // A declared width preallocates slots in column order. Without a width,
+        // ascending cells can be appended without searching the row.
+        if let Some((index, slot)) = self.cells.get_mut(column)
+            && *index == column
+        {
+            *slot = cell;
+            return;
+        }
+        if self.ordered && self.cells.last().is_none_or(|(last, _)| *last < column) {
+            self.cells.push((column, cell));
+            return;
+        }
+        if let Some(slot) = self.cells.iter_mut().find(|(index, _)| *index == column) {
+            slot.1 = cell;
+        } else {
+            self.ordered = false;
+            self.cells.push((column, cell));
         }
     }
 
     /// The row's values, or `None` for an empty row, which `OpenSpout` skips.
     fn finish(mut self, columns: usize) -> Option<Vec<(usize, Value)>> {
-        if self.0.iter().all(|(_, cell)| cell.empty) {
+        if self.cells.iter().all(|(_, cell)| cell.empty) {
             return None;
         }
-        if columns == 0
-            && let Some(width) = self.0.iter().map(|(index, _)| index + 1).max()
-        {
-            for column in 0..width {
-                if !self.0.iter().any(|(index, _)| *index == column) {
-                    self.0.push((column, ReadCell::empty()));
-                }
+        if columns == 0 {
+            if !self.ordered {
+                self.cells.sort_unstable_by_key(|(index, _)| *index);
             }
-            self.0.sort_by_key(|(index, _)| *index);
+            // With no sheet dimension, fill gaps in ascending column order.
+            let mut values = Vec::with_capacity(self.cells.len());
+            for (column, cell) in self.cells {
+                while values.len() < column {
+                    values.push((values.len(), Value::Empty));
+                }
+                values.push((column, cell.value));
+            }
+            return Some(values);
         }
         Some(
-            self.0
+            self.cells
                 .into_iter()
                 .map(|(column, cell)| (column, cell.value))
                 .collect(),

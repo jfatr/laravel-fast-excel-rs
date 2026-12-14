@@ -141,10 +141,17 @@ impl<'o> Normalizer<'o> {
                 .iter()
                 .enumerate()
                 .map(|(position, column)| {
-                    let value = cells
-                        .iter_mut()
-                        .find(|(key, _)| *key + 1 == *column)
-                        .map_or(Value::Null, |(_, value)| std::mem::take(value));
+                    // Dense rows are indexed directly. A sparse XLSX row may have
+                    // cells beyond the declared width in a different order.
+                    let index = column - 1;
+                    let value = if cells.get(index).is_some_and(|(key, _)| *key == index) {
+                        std::mem::take(&mut cells[index].1)
+                    } else {
+                        cells
+                            .iter_mut()
+                            .find(|(key, _)| *key == index)
+                            .map_or(Value::Null, |(_, value)| std::mem::take(value))
+                    };
                     (position, value)
                 })
                 .collect();
