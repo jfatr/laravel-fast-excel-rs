@@ -56,3 +56,25 @@ fn sparse_rows_without_dimensions_keep_gaps_and_last_writes() {
             .with("3", Value::Null)]
     );
 }
+
+#[test]
+fn cells_beyond_the_declared_dimension_keep_their_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("understated.xlsx");
+    FastExcel::rows([Row::new().with("n", 1)])
+        .export(&file)
+        .unwrap();
+    common::edit_entry(&file, "xl/worksheets/sheet1.xml", |_| {
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B1"/><sheetData>
+        <row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="D1"><v>4</v></c><c r="C1"><v>3</v></c></row>
+        </sheetData></worksheet>"#
+            .to_owned()
+    });
+    let rows = FastExcel::new()
+        .without_headers()
+        .only_columns(["C", "D", "A"])
+        .unwrap()
+        .import(&file)
+        .unwrap();
+    assert_eq!(rows, [Row::new().with("0", 3).with("1", 4).with("2", 1)]);
+}
