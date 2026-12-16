@@ -557,3 +557,31 @@ fn a_multi_byte_character_across_the_decoders_chunk_boundary() {
     );
     assert_eq!(rows[1]["name"], Value::String("東京".into()));
 }
+
+#[test]
+fn selecting_columns_from_a_wide_row_preserves_request_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = (1..=128).fold(Row::new(), |row, i| {
+        row.with(format!("col{i}"), format!("value{i}"))
+    });
+    for extension in ["csv", "xlsx", "ods"] {
+        let file = dir.path().join(format!("wide.{extension}"));
+        FastExcel::rows([row.clone()]).export(&file).unwrap();
+        let rows = FastExcel::new()
+            .only_columns([128usize, 1, 64])
+            .unwrap()
+            .import(&file)
+            .unwrap();
+        assert_eq!(
+            rows[0].keys().collect::<Vec<_>>(),
+            ["col128", "col1", "col64"]
+        );
+        assert_eq!(
+            rows[0],
+            Row::new()
+                .with("col128", "value128")
+                .with("col1", "value1")
+                .with("col64", "value64")
+        );
+    }
+}
