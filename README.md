@@ -9,11 +9,12 @@ read ODS, XLS and XLSB files.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.3" }
-laravel-fast-excel = "0.3"
+laravel = { package = "laravel-rust", version = "0.4" }
+laravel-fast-excel = "0.4"
 ```
 
-Requires Rust 1.99 and laravel-rust 0.3.
+Requires Rust 1.99 and laravel-rust 0.4. Applications still on laravel-rust 0.3 use
+`laravel-fast-excel = "0.3"` (0.3.1 on crates.io), which has the same API.
 
 ## Export
 
@@ -74,6 +75,31 @@ async fn export(State(app): State<App>) -> laravel::Result<Download> {
 ```
 
 `to_bytes(Format::Csv)` gives the bytes instead, for storage or an attachment.
+
+### Storage disks
+
+`export` writes to a path on this machine. For a local disk, `Disk::path` gives that path; the
+directory has to exist first. A disk with no local path, such as S3, returns `None`: put the bytes
+there instead.
+
+```rust,ignore
+use laravel::storage;
+
+let disk = storage::disk("local")?;
+match disk.path("exports/users.xlsx")? {
+    Some(path) => {
+        disk.make_directory("exports").await?;
+        laravel::task::spawn_blocking(move || FastExcel::data(users).export(path)).await??;
+    }
+    None => {
+        let bytes = laravel::task::spawn_blocking(move || {
+            FastExcel::data(users).to_bytes(Format::Xlsx)
+        })
+        .await??;
+        disk.put("exports/users.xlsx", bytes).await?;
+    }
+}
+```
 
 ### Several sheets
 
