@@ -20,7 +20,7 @@ rules.
 
 ## laravel-rust
 
-7. Depend on `laravel-rust` with a caret requirement (`version = "0.4"`), never an exact pin.
+7. Depend on `laravel-rust` with a caret requirement (`version = "0.5"`), never an exact pin.
 8. Use the framework's public facade (`laravel::…`), never one of its internal crates and never a
    `#[doc(hidden)]` item.
 
@@ -34,7 +34,8 @@ rules.
 ## Tests and docs
 
 11. A bug fix comes with a regression test. Tests write and read real files in a temporary directory,
-    in every format the behaviour touches.
+    in every format the behaviour touches. The README's database examples are tested in
+    `tests/database.rs`, on PostgreSQL and MySQL too (ignored unless their URL is set).
 12. A change to the public API updates the README examples and the comparison table with the PHP
     package.
 13. `Cargo.lock` stays committed, including for this library, so CI and advisory checks are reproducible.

@@ -9,12 +9,12 @@ read ODS, XLS and XLSB files.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.4" }
-laravel-fast-excel = "0.4"
+laravel = { package = "laravel-rust", version = "0.5" }
+laravel-fast-excel = "0.5"
 ```
 
-Requires Rust 1.99 and laravel-rust 0.4. Applications still on laravel-rust 0.3 use
-`laravel-fast-excel = "0.3"` (0.3.1 on crates.io), which has the same API.
+Requires Rust 1.99 and laravel-rust 0.5. Applications still on laravel-rust 0.4 use
+`laravel-fast-excel = "0.4"`, and those on 0.3 use `"0.3"`. The API is the same in all three.
 
 ## Export
 
@@ -60,6 +60,27 @@ stops at the first error. As in the PHP package, the file is created before the 
 an error found while writing, such as a failing row or a sheet name the format refuses, leaves it
 empty (XLSX) or partly written (CSV, ODS). Only several sheets to CSV are refused before the file
 is touched.
+
+### From a database cursor
+
+A model's `cursor` streams its rows from one query. The export runs on a blocking thread and takes
+them from the stream one at a time:
+
+```rust,ignore
+use laravel::stream::StreamExt;
+use laravel_fast_excel::{FastExcel, Row};
+
+let mut users = User::query().order_by(User::id).cursor();
+let runtime = tokio::runtime::Handle::current();
+laravel::task::spawn_blocking(move || {
+    let rows = std::iter::from_fn(|| runtime.block_on(users.next()));
+    FastExcel::try_rows(rows.map(|user| Row::from_serialize(&user?))).export("users.xlsx")
+})
+.await??;
+```
+
+laravel-rust runs a query again when its connection drops, but not a cursor: the export then stops
+with the error, and has to start over.
 
 ### Downloads
 
@@ -181,6 +202,31 @@ async fn upload(Form(form): Form<UploadForm>) -> laravel::Result<String> {
 }
 ```
 
+### Into a table
+
+Insert the rows of a file in one transaction. Since 0.5, laravel-rust runs a statement again when
+its connection drops, inserts included, so outside a transaction a page of rows can be stored twice.
+In a transaction nothing is repeated: the import fails, stores nothing and can run again.
+
+```rust,ignore
+use laravel::db::{self, Values};
+
+let users: Vec<NewUser> =
+    laravel::task::spawn_blocking(|| FastExcel::new().import_into("users.xlsx")).await??;
+
+db::transaction(async |_| {
+    for page in users.chunks(500) {
+        let rows: Vec<Values> = page
+            .iter()
+            .map(|user| Values::new().set("name", user.name.clone()).set("email", user.email.clone()))
+            .collect();
+        db::table("users").insert(rows).await?;
+    }
+    Ok(())
+})
+.await?;
+```
+
 ### Large files
 
 `import_lazy` reads the sheet on a thread of its own and hands the rows over one at a time. It
@@ -263,6 +309,17 @@ Empty headers become `column_N` after their sheet column, and repeated ones get 
 
 `scripts/check` runs formatting, clippy, the tests, the docs and a publish dry run. See
 [AGENTS.md](AGENTS.md) for the conventions.
+
+The crate runs no queries of its own. `tests/database.rs` checks the examples above that read from
+or write to a database, on in-memory SQLite and, when their URL is set, on PostgreSQL and MySQL,
+where it also loses the connection. Each test replaces the `users` table of the URL's database:
+
+```sh
+FAST_EXCEL_TEST_POSTGRES_URL=postgres://postgres:secret@127.0.0.1/fast_excel_test \
+  cargo test --test database postgres -- --ignored --test-threads=1
+FAST_EXCEL_TEST_MYSQL_URL=mysql://root:secret@127.0.0.1/fast_excel_test \
+  cargo test --test database mysql -- --ignored --test-threads=1
+```
 
 ## License
 
