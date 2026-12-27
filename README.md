@@ -9,12 +9,14 @@ read ODS, XLS and XLSB files.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.5" }
-laravel-fast-excel = "0.5"
+laravel = { package = "laravel-rust", version = "0.7" }
+laravel-fast-excel = "0.6"
 ```
 
-Requires Rust 1.99 and laravel-rust 0.5. Applications still on laravel-rust 0.4 use
-`laravel-fast-excel = "0.4"`, and those on 0.3 use `"0.3"`. The API is the same in all three.
+For Laravel Rust 0.5 applications, keep `laravel-fast-excel` on the 0.5.x series.
+
+Requires Rust 1.99 and laravel-rust 0.7. Applications still on laravel-rust 0.4 use
+`laravel-fast-excel = "0.4"`, and those on 0.3 use `"0.3"`.
 
 ## Export
 

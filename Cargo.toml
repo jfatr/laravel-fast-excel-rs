@@ -1,6 +1,6 @@
 [package]
 name = "laravel-fast-excel"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -14,9 +14,9 @@ categories = ["encoding", "parser-implementations", "web-programming"]
 name = "laravel_fast_excel"
 
 [dependencies]
-# Caret requirement on purpose: an exact pin (`=0.5.x`) can't be combined with applications on
-# another 0.5 patch release.
-laravel = { package = "laravel-rust", version = "0.5", default-features = false }
+# Caret requirement on purpose: an exact pin (`=0.7.x`) can't be combined with applications on
+# another 0.7 patch release.
+laravel = { package = "laravel-rust", version = "0.7", default-features = false }
 calamine = { version = "0.39", default-features = false, features = [] }
 csv = "1.4"
 quick-xml = "0.39"
@@ -28,7 +28,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 # The database drivers are for `tests/database.rs` only: the crate itself runs no queries.
-laravel = { package = "laravel-rust", version = "0.5", default-features = false, features = ["database-mysql", "database-postgres", "database-sqlite"] }
+laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database-mysql", "database-postgres", "database-sqlite"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
